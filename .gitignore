@@ -1,0 +1,8 @@
+node_modules
+dist
+.env*
+partitions/
+test-results
+playwright-report
+public/pdfjs
+.DS_Store
