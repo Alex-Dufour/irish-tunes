@@ -1,8 +1,9 @@
 import { expect, test, type Page } from '@playwright/test'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs'
 
-// Titre, type, tonique, mode. Aucune vraie partition n'est nécessaire : l'API est simulée.
+// Titre, type, tonique, mode. Aucune vraie partition n'est nécessaire : la réponse de Claude est simulée.
 const TUNES = [
   ['Alpha', 'reel', 'D', 'majeur'], ['Bravo', 'reel', 'G', 'majeur'], ['Charlie', 'reel', 'E', 'dorien'],
   ['Delta', 'reel', 'B', 'mineur'], ['Echo', 'reel', 'A', 'mixolydien'], ['Foxtrot', 'jig', 'G', 'majeur'],
@@ -30,52 +31,58 @@ function folder(path: string): string {
   return path
 }
 
-/** Simule l'API Claude et compte les appels. */
-async function mockApi(page: Page, unsure: string[] = []) {
-  const calls: string[] = []
-  await page.route('https://api.anthropic.com/**', async (route) => {
-    const headers = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*, x-api-key, anthropic-version, anthropic-beta, content-type' }
-    if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 200, headers })
-    const body = route.request().postDataJSON()
-    const name = body.messages[0].content[1].text.match(/Nom du fichier : (.*)\.pdf$/)[1]
-    calls.push(name)
+/** Répond comme Claude au lot affiché. Chaque morceau porte son titre comme nom de fichier. */
+async function answer(page: Page, unsure: string[] = []): Promise<string> {
+  const batch = await page.evaluate(() => new Promise<{ code: string; names: string[] }>((done) => {
+    const open = indexedDB.open('irish-tunes')
+    open.onsuccess = () => {
+      const tx = open.result.transaction(['meta', 'tunes'])
+      const batch = tx.objectStore('meta').get('batch')
+      const tunes = tx.objectStore('tunes').getAll()
+      tx.oncomplete = () => {
+        open.result.close()
+        done({ code: batch.result.code, names: batch.result.ids.map((id: string) => tunes.result.find((t) => t.id === id).title) })
+      }
+    }
+  }))
+  const morceaux = batch.names.map((name, i) => {
     const [title, type, tonic, mode] = TUNES.find((t) => t[0] === name)!
-    const answer = {
-      keySignature: SIGNATURE[`${tonic} ${mode}`], finalNotes: tonic, tonalEvidence: 'test', title, titleSure: true,
+    return {
+      n: i + 1, keySignature: SIGNATURE[`${tonic} ${mode}`], finalNotes: tonic, tonalEvidence: 'test', title, titleSure: true,
       type, typeSure: true, tonic, mode, keySure: !unsure.includes(title),
     }
-    await route.fulfill({
-      status: 200, headers, contentType: 'application/json',
-      body: JSON.stringify({
-        id: 'msg', type: 'message', role: 'assistant', model: body.model, stop_reason: 'end_turn', stop_sequence: null,
-        content: [{ type: 'text', text: JSON.stringify(answer) }], usage: { input_tokens: 1, output_tokens: 1 },
-      }),
-    })
   })
-  return calls
+  return `Voici le résultat :\n${JSON.stringify({ lot: batch.code, morceaux })}`
+}
+
+async function paste(page: Page, text: string) {
+  await page.getByLabel('Ou colle-la dans ce champ').fill(text)
+  await page.getByRole('button', { name: 'Enregistrer la réponse' }).click()
 }
 
 const tab = (page: Page, name: string) => page.getByRole('navigation').getByRole('button', { name }).click()
 
-async function setup(page: Page, dir: string, unsure: string[] = []) {
+async function importFolder(page: Page, dir: string) {
   page.on('pageerror', (e) => { throw e })
-  const calls = await mockApi(page, unsure)
+  // Sans feuille de partage, l'app télécharge le fichier : le test peut alors le lire.
+  await page.addInitScript(() => { Object.defineProperty(navigator, 'canShare', { value: undefined }) })
   await page.goto('/')
-  await tab(page, 'Réglages')
-  await page.getByLabel('Clé').first().fill('sk-ant-test')
-  await page.getByRole('button', { name: 'Enregistrer la clé' }).click()
-  await expect(page.getByText('Clé enregistrée.')).toBeVisible()
   await tab(page, 'Bibliothèque')
   await page.getByLabel('Importer le dossier').setInputFiles(folder(dir))
   await expect(page.getByRole('status')).toContainText('6 nouveaux morceaux, 1 fichier ignoré')
-  await expect(page.getByText('Analyse en cours')).toBeHidden()
-  return calls
+  await page.getByRole('button', { name: "Préparer l'envoi" }).click()
+  await expect(page.getByRole('button', { name: 'Envoyer le PDF à Claude' })).toBeVisible()
 }
 
-test('import, second import sans doublon ni appel, vérification et partition', async ({ page }, info) => {
+async function setup(page: Page, dir: string, unsure: string[] = []) {
+  await importFolder(page, dir)
+  await paste(page, await answer(page, unsure))
+  await expect(page.getByRole('status')).toContainText('6 morceaux triés')
+}
+
+test('import, second import sans doublon ni nouveau tri, vérification et partition', async ({ page }, info) => {
   const dir = info.outputPath('pdf')
-  const calls = await setup(page, dir, ['Echo'])
-  expect([...calls].sort()).toEqual(TUNES.map((t) => t[0]))
+  await setup(page, dir, ['Echo'])
   await expect(page.locator('.list .tune')).toHaveCount(6)
 
   await page.getByLabel('Importer le dossier').setInputFiles(dir)
@@ -84,7 +91,7 @@ test('import, second import sans doublon ni appel, vérification et partition', 
   await page.reload()
   await tab(page, 'Bibliothèque')
   await expect(page.locator('.list .tune')).toHaveCount(6)
-  expect(calls).toHaveLength(6)
+  await expect(page.getByText('Trier avec Claude')).toBeHidden()
 
   await expect(page.getByRole('heading', { name: 'À vérifier' })).toBeVisible()
   await page.getByRole('button', { name: /^Echo/ }).click()
@@ -149,9 +156,8 @@ test('set, morceau déjà joué, remplacement, nouvelle session', async ({ page 
   await expect(set.locator('.slot')).toHaveCount(3)
 })
 
-test('sauvegarde restaurée puis dossier réimporté : aucune nouvelle analyse', async ({ page, browser }, info) => {
+test('sauvegarde restaurée puis dossier réimporté : rien à retrier', async ({ page, browser }, info) => {
   const dir = info.outputPath('pdf')
-  await page.addInitScript(() => { Object.defineProperty(navigator, 'canShare', { value: undefined }) })
   await setup(page, dir)
   await tab(page, 'Réglages')
   const download = page.waitForEvent('download')
@@ -160,30 +166,56 @@ test('sauvegarde restaurée puis dossier réimporté : aucune nouvelle analyse',
   await (await download).saveAs(backup)
 
   const other = await (await browser.newContext()).newPage()
-  const calls = await mockApi(other)
   await other.goto('http://localhost:4173/')
   await tab(other, 'Réglages')
   await other.getByLabel('Restaurer').setInputFiles(backup)
   await expect(other.getByText('6 morceaux restaurés')).toBeVisible()
-  expect(await other.getByText('Clé enregistrée').count()).toBe(0)
   await tab(other, 'Bibliothèque')
   await other.getByLabel('Importer le dossier').setInputFiles(dir)
   await expect(other.getByRole('status')).toContainText('6 déjà dans ta bibliothèque')
   await other.getByRole('button', { name: /^Alpha/ }).click()
   await expect(other.locator('#score canvas')).toBeVisible()
-  expect(calls).toEqual([])
+  await other.getByRole('button', { name: 'Fermer' }).click()
+  await expect(other.getByText('Trier avec Claude')).toBeHidden()
 })
 
-test('clé refusée : message clair, et rien de perdu', async ({ page }, info) => {
-  await setup(page, info.outputPath('pdf'))
-  await page.unroute('https://api.anthropic.com/**')
-  await page.route('https://api.anthropic.com/**', (r) => r.fulfill({
-    status: 401, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*' }, contentType: 'application/json',
-    body: '{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}',
-  }))
-  const extra = info.outputPath('Nouveau.pdf')
-  writeFileSync(extra, pdf('Nouveau'))
-  await page.getByLabel('Choisir des fichiers').setInputFiles(extra)
-  await expect(page.getByRole('status')).toContainText("Clé d'API refusée")
-  await expect(page.getByRole('button', { name: 'Analyser 1 morceau' })).toBeVisible()
+test('envoi à Claude : PDF numéroté, app fermée entre-temps, réponse partielle', async ({ page }, info) => {
+  await importFolder(page, info.outputPath('pdf'))
+  const download = page.waitForEvent('download')
+  await page.getByRole('button', { name: 'Envoyer le PDF à Claude' }).click()
+  const file = info.outputPath('lot.pdf')
+  await (await download).saveAs(file)
+  const doc = await getDocument({ data: new Uint8Array(readFileSync(file)) }).promise
+  expect(doc.numPages).toBe(6)
+
+  const full = await answer(page)
+  await page.reload()
+  await tab(page, 'Bibliothèque')
+  await page.getByRole('button', { name: 'Refaire le PDF' }).click()
+  await expect(page.getByRole('button', { name: 'Envoyer le PDF à Claude' })).toBeVisible()
+  expect(await answer(page)).toBe(full) // même lot : la réponse déjà reçue reste valable
+
+  await paste(page, full.slice(0, -30))
+  await expect(page.getByRole('status')).toContainText('réponse complète')
+  await paste(page, full.replace(/"lot":"\w+"/, '"lot":"AUTRE"'))
+  await expect(page.getByRole('status')).toContainText('un autre envoi')
+  await paste(page, full.replace('"n":2,', '"n":99,'))
+  await expect(page.getByRole('status')).toContainText('5 morceaux triés, 1 sans réponse')
+  await expect(page.getByText('1 morceau à trier, en 1 envoi')).toBeVisible()
+  await page.getByRole('button', { name: "Préparer l'envoi" }).click()
+  await expect(page.getByRole('button', { name: 'Envoyer le PDF à Claude' })).toBeVisible()
+  await paste(page, await answer(page))
+  await expect(page.getByRole('status')).toContainText('1 morceau trié.')
+  await expect(page.getByText('Trier avec Claude')).toBeHidden()
+})
+
+test('fichier illisible : écarté du lot et signalé', async ({ page }, info) => {
+  const broken = info.outputPath('Casse.pdf')
+  writeFileSync(broken, 'pas un vrai pdf')
+  await page.goto('/')
+  await tab(page, 'Bibliothèque')
+  await page.getByLabel('Choisir des fichiers').setInputFiles(broken)
+  await page.getByRole('button', { name: "Préparer l'envoi" }).click()
+  await expect(page.getByRole('status')).toContainText('À remplir à la main, car illisibles : Casse')
+  await expect(page.getByRole('heading', { name: 'À vérifier' })).toBeVisible()
 })

@@ -9,11 +9,9 @@
     "build": "npm run assets && tsc --noEmit && vite build",
     "preview": "vite preview --port 4173 --strictPort",
     "test": "vitest run --dir tests",
-    "e2e": "npm run build && playwright test",
-    "extract": "node --env-file=.env.local scripts/extract.ts"
+    "e2e": "npm run build && playwright test"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^1.25.0",
     "idb": "^8.0.4",
     "pdfjs-dist": "^6.5.438",
     "zod": "^4.6.7"

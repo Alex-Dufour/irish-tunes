@@ -5,7 +5,7 @@ export default defineConfig({
   base: './',
   build: { target: 'safari18' },
   plugins: [VitePWA({
-    // La mise à jour s'applique au prochain lancement : elle n'interrompt jamais une analyse.
+    // La mise à jour s'applique au prochain lancement : elle n'interrompt jamais un import.
     registerType: 'prompt',
     injectRegister: 'script-defer',
     manifest: {

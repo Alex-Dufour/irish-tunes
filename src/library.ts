@@ -1,7 +1,5 @@
-import Anthropic from '@anthropic-ai/sdk'
-import { analyze, applyAnalysis, createClient, mediaType } from './analyze.ts'
+import { mediaType } from './analyze.ts'
 import * as db from './db.ts'
-import type { Tune } from './types.ts'
 
 async function sha256(data: ArrayBuffer): Promise<string> {
   const hash = await crypto.subtle.digest('SHA-256', data)
@@ -40,60 +38,4 @@ export async function importFiles(files: File[], onProgress: (done: number) => v
     }
   }
   return report
-}
-
-const PARALLEL = 4
-let running = false
-export const isAnalyzing = () => running
-
-function explain(e: unknown): string {
-  if (e instanceof Anthropic.AuthenticationError || e instanceof Anthropic.PermissionDeniedError)
-    return "Clé d'API refusée. Vérifie-la dans les réglages."
-  if (e instanceof Anthropic.RateLimitError) return "Limite de l'API atteinte. Réessaie plus tard."
-  if (e instanceof Anthropic.APIConnectionError) return 'Connexion perdue. Relance quand tu as du réseau.'
-  return e instanceof Error ? e.message : String(e)
-}
-
-/** Une erreur qui se répéterait à l'identique sur tous les autres morceaux : on s'arrête. */
-const isFatal = (e: unknown) =>
-  e instanceof Anthropic.APIConnectionError || e instanceof Anthropic.AuthenticationError ||
-  e instanceof Anthropic.PermissionDeniedError || e instanceof Anthropic.RateLimitError ||
-  (e instanceof Anthropic.APIError && /credit balance|usage limit/i.test(e.message))
-
-/** Analyse les morceaux en attente, et eux seuls. Renvoie un message d'erreur, ou null. */
-export async function analyzePending(onChange: () => void): Promise<string | null> {
-  if (running) return null
-  const apiKey = await db.getApiKey()
-  if (!apiKey) return "Ajoute d'abord ta clé d'API Claude dans les réglages."
-  running = true
-  let stop = false
-  let error: string | null = null
-  const lock = await navigator.wakeLock?.request('screen').catch(() => null)
-  try {
-    const client = createClient(apiKey)
-    const queue = (await db.allTunes()).filter((t) => t.analysis === 'pending')
-    onChange()
-    const worker = async () => {
-      for (let tune: Tune | undefined; !stop && (tune = queue.shift()); ) {
-        try {
-          const data = await db.getFile(tune.id)
-          if (!data) continue
-          const { analysis } = await analyze(client, tune.fileName, data)
-          const current = await db.getTune(tune.id)
-          // Rempli à la main entre-temps : la saisie l'emporte.
-          if (current?.analysis === 'pending') await db.putTune(applyAnalysis(current, analysis))
-        } catch (e) {
-          error = isFatal(e) ? explain(e) : `${tune.title} : ${explain(e)}`
-          if (isFatal(e)) stop = true
-        }
-        onChange()
-      }
-    }
-    await Promise.all(Array.from({ length: PARALLEL }, worker))
-  } finally {
-    running = false
-    await lock?.release()
-    onChange()
-  }
-  return error
 }

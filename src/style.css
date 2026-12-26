@@ -20,7 +20,7 @@ p { margin: 0 0 12px; }
 .warn { color: var(--warn); }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px; margin: 0 0 12px; }
 
-button, .button, input, select { font: inherit; color: inherit; min-height: 44px; border-radius: 10px; }
+button, .button, input, select, textarea { font: inherit; color: inherit; min-height: 44px; border-radius: 10px; }
 button, .button { border: 1px solid var(--line); background: var(--card); padding: 8px 14px; cursor: pointer; touch-action: manipulation; }
 .button { display: inline-flex; align-items: center; justify-content: center; position: relative; }
 .button input { position: absolute; inset: 0; opacity: 0; width: 100%; }
@@ -29,9 +29,16 @@ button:disabled { opacity: .5; }
 .primary { background: var(--accent); color: var(--on-accent); border-color: transparent; font-weight: 600; }
 .row { display: flex; gap: 8px; flex-wrap: wrap; margin: 0 0 12px; }
 .row > * { flex: 1 1 auto; }
-input:not([type=file]), select { width: 100%; background: var(--card); border: 1px solid var(--line); padding: 8px 12px; }
+input:not([type=file]), select, textarea { width: 100%; background: var(--card); border: 1px solid var(--line); padding: 8px 12px; }
 label { display: block; font-size: 15px; color: var(--soft); margin: 0 0 12px; }
-label > input, label > select { color: var(--ink); font-size: 17px; margin-top: 4px; }
+label > input, label > select, label > textarea { color: var(--ink); font-size: 17px; margin-top: 4px; }
+
+.card > h2 { margin-top: 0; }
+.card ol { margin: 0; padding-left: 22px; }
+.card li + li { margin-top: 18px; }
+.card li p { margin-bottom: 8px; }
+.card li > button, .card form button { width: 100%; }
+.card li form { margin-top: 14px; }
 
 /* Une ligne de morceau : titre à gauche, tonalité à droite, comme sur une liste de sets. */
 .tune { display: flex; align-items: baseline; gap: 12px; width: 100%; text-align: left; background: none; border: 0; border-radius: 0; padding: 10px 0; }

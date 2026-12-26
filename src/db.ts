@@ -10,6 +10,13 @@ export interface Session {
   filter: TuneType | null
 }
 
+/** Lot envoyé à Claude, gardé ici car iOS peut fermer l'app pendant l'échange. */
+export interface Batch {
+  code: string
+  /** Le morceau numéro n du PDF est ids[n - 1]. */
+  ids: string[]
+}
+
 interface Schema extends DBSchema {
   tunes: { key: string; value: Tune }
   files: { key: string; value: ArrayBuffer }
@@ -41,15 +48,15 @@ export async function addFile(id: string, data: ArrayBuffer, tune: Tune | null) 
 const getMeta = async <T>(key: string) => (await (await db).get('meta', key)) as T | undefined
 const setMeta = async (key: string, value: unknown) => { await (await db).put('meta', value, key) }
 
-export const getApiKey = async () => (await getMeta<string>('apiKey')) ?? ''
-export const setApiKey = (key: string) => setMeta('apiKey', key)
+export const getBatch = async () => (await getMeta<Batch>('batch')) ?? null
+export const setBatch = (b: Batch | null) => setMeta('batch', b)
 export const getDaily = async () => (await getMeta<Daily>('daily')) ?? null
 export const setDaily = (d: Daily) => setMeta('daily', d)
 export const getSession = async (): Promise<Session> =>
   (await getMeta<Session>('session')) ?? { played: [], sets: [], filter: null }
 export const setSession = (s: Session) => setMeta('session', s)
 
-/** Sauvegarde sans les partitions (elles sont sur iCloud) et sans la clé d'API. */
+/** Sauvegarde sans les partitions (elles sont sur iCloud). */
 export const exportBackup = async () =>
   JSON.stringify({ app: 'irish-tunes', version: 1, tunes: await allTunes(), daily: await getDaily() })
 

@@ -1,12 +1,17 @@
-import Anthropic from '@anthropic-ai/sdk'
-import { betaZodOutputFormat } from '@anthropic-ai/sdk/helpers/beta/zod'
 import { z } from 'zod'
 import { MODES, signature, TONICS, TYPES } from './music.ts'
 import type { Field, Tune } from './types.ts'
 
-export const MODEL = 'claude-opus-5-6'
+// L'analyse est faite par l'app Claude de l'utilisateur : il lui envoie un PDF
+// qui regroupe plusieurs partitions, avec cette consigne, puis colle la réponse ici.
 
-export const PROMPT = `Voici la partition d'un morceau de musique traditionnelle irlandaise. Lis les notes sur la portée, puis remplis les champs.
+/**
+ * Consigne à coller dans Claude avec le PDF du lot.
+ * Son exemple n'est pas du JSON valide : collée par erreur à la place de la réponse, elle est refusée.
+ */
+export const prompt = (code: string, count: number) => `Ce PDF regroupe ${count > 1 ? `${count} partitions` : 'une partition'} de musique traditionnelle irlandaise. En haut de chaque page, un bandeau donne le numéro du morceau et le nom de son fichier. Un morceau peut occuper plusieurs pages.
+
+Traite chaque morceau séparément, dans l'ordre, avec la même attention du premier au dernier. Regarde vraiment ses notes sur la portée, sans te fier à ta mémoire du morceau : la version écrite peut être dans une autre tonalité.
 
 Titre : tel qu'il est écrit sur la partition, sans le type ajouté entre parenthèses.
 
@@ -20,17 +25,28 @@ Tonalité : l'armure seule ne suffit pas. Deux dièses peuvent indiquer Ré maje
 Beaucoup de morceaux finissent sur une autre note que la tonique, parce qu'ils tournent en boucle : dans ce cas, le centre tonal l'emporte sur la note finale.
 Donne le mode réellement entendu. « mineur » désigne le mineur naturel (éolien), « dorien » a la sixte majeure.
 
-Certitude : mets le champ « …Sure » à false dès qu'un musicien pourrait raisonnablement donner une autre réponse, ou si la partition est illisible à cet endroit. Mets null à une valeur que tu ne peux pas lire. Une valeur signalée comme incertaine vaut mieux qu'une erreur.`
+Certitude : mets le champ « …Sure » à false dès qu'un musicien pourrait raisonnablement donner une autre réponse, ou si la partition est illisible à cet endroit. Mets null à une valeur que tu ne peux pas lire. Une valeur signalée comme incertaine vaut mieux qu'une erreur.
+
+Réponds directement dans la conversation, sans artefact, sans fichier et sans poser de question, par un seul bloc de code JSON de cette forme, avec un objet par morceau, tous présents :
+{"lot": "${code}", "morceaux": [
+{"n": 1, "keySignature": 2, "finalNotes": "E, E", "tonalEvidence": "Mi sur les temps forts, sixte majeure", "title": "…", "titleSure": true, "type": "reel", "typeSure": true, "tonic": "E", "mode": "dorien", "keySure": true},
+…
+]}
+- n : numéro du morceau.
+- keySignature : armure écrite, en nombre de dièses, négatif pour les bémols (deux bémols : -2).
+- finalNotes : note finale de chaque partie, sans la levée.
+- tonalEvidence : indices du centre tonal, en une phrase courte, sans guillemets.
+- type : ${TYPES.join(', ')}.
+- tonic : en notation anglaise, parmi ${TONICS.join(', ')}.
+- mode : ${MODES.join(', ')}.`
 
 export const Analysis = z.object({
-  keySignature: z.number().int().describe("Armure écrite : nombre de dièses, négatif pour les bémols"),
-  finalNotes: z.string().describe('Note finale de chaque partie, hors levée'),
-  tonalEvidence: z.string().describe('Indices du centre tonal, en une ou deux phrases'),
+  keySignature: z.number().int().nullable(),
   title: z.string().nullable(),
   titleSure: z.boolean(),
   type: z.enum(TYPES).nullable(),
   typeSure: z.boolean(),
-  tonic: z.enum(TONICS).nullable().describe('Tonique en notation anglaise : D = Ré, Bb = Si bémol'),
+  tonic: z.enum(TONICS).nullable(),
   mode: z.enum(MODES).nullable(),
   keySure: z.boolean(),
 })
@@ -42,40 +58,20 @@ const MEDIA = {
 export const mediaType = (fileName: string) =>
   MEDIA[fileName.split('.').pop()!.toLowerCase() as keyof typeof MEDIA] as (typeof MEDIA)[keyof typeof MEDIA] | undefined
 
-function toBase64(data: ArrayBuffer): string {
-  const bytes = new Uint8Array(data)
-  let s = ''
-  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
-  return btoa(s)
-}
-
-export const createClient = (apiKey: string) =>
-  // La clé est celle de l'utilisateur, saisie et gardée sur son propre téléphone.
-  new Anthropic({ apiKey, dangerouslyAllowBrowser: true, maxRetries: 4 })
-
-export async function analyze(client: Anthropic, fileName: string, data: ArrayBuffer) {
-  const media = mediaType(fileName)
-  if (!media) throw new Error('Format non pris en charge')
-  const base64 = toBase64(data)
-  const response = await client.beta.messages.parse({
-    model: MODEL,
-    max_tokens: 16000,
-    betas: ['server-side-fallback-2026-07-01'],
-    fallbacks: 'default',
-    output_config: { effort: 'medium', format: betaZodOutputFormat(Analysis) },
-    messages: [{
-      role: 'user',
-      content: [
-        media === 'application/pdf'
-          ? { type: 'document', source: { type: 'base64', media_type: media, data: base64 } }
-          : { type: 'image', source: { type: 'base64', media_type: media, data: base64 } },
-        { type: 'text', text: `${PROMPT}\n\nNom du fichier : ${fileName}` },
-      ],
-    }],
-  })
-  if (response.stop_reason !== 'end_turn' || !response.parsed_output)
-    throw new Error(`Réponse inutilisable (${response.stop_reason})`)
-  return { analysis: response.parsed_output, usage: response.usage }
+/** Lit la réponse copiée depuis Claude. Une entrée illisible est laissée de côté : son morceau reste à trier. */
+export function parseAnswer(text: string): { code: string; analyses: Map<number, Analysis> } {
+  let answer
+  try {
+    answer = JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1))
+  } catch { /* même message que pour un autre texte */ }
+  if (typeof answer?.lot !== 'string' || !Array.isArray(answer.morceaux))
+    throw new Error('Ce texte n’est pas une réponse complète de Claude. Copie tout le bloc de code, puis recommence.')
+  const analyses = new Map<number, Analysis>()
+  for (const entry of answer.morceaux) {
+    const parsed = Analysis.safeParse(entry)
+    if (parsed.success && Number.isInteger(entry.n)) analyses.set(entry.n, parsed.data)
+  }
+  return { code: answer.lot, analyses }
 }
 
 /** Applique l'analyse et marque « à vérifier » ce qui est incertain, absent ou incohérent. */
